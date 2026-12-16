@@ -11,7 +11,11 @@ Idempotent: safe to run repeatedly. It
      MainActivity (its package varies by Tauri CLI version),
   2. copies res/xml/file_paths.xml for the FileProvider,
   3. patches AndroidManifest.xml: permissions, share intent filters,
-     the UploadForegroundService (dataSync) and the FileProvider.
+     the UploadForegroundService (dataSync) and the FileProvider,
+  4. puts Google's Maven Central mirror first in every generated Gradle
+     repositories block (Maven Central rate-limits GitHub-hosted runner
+     IPs with HTTP 429; the mirror serves the same artifacts and Gradle
+     still falls back to mavenCentral()/gradlePluginPortal() on a 404).
 
 Unlike upstream, this Android source is part of the fork's Corresponding
 Source under GPL-3.0 and is meant to be committed (see RIO-DRIVE.md).
@@ -159,6 +163,63 @@ def patch_manifest() -> None:
         print(f"manifest already patched: {manifest_path}")
 
 
+MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+
+def patch_gradle_repositories() -> None:
+    """Insert the Maven Central mirror before mavenCentral()/portal.
+
+    The mirror must come first: Gradle only falls through to the next
+    repository on a missing artifact (404), while a 429 from Maven
+    Central fails the whole resolution. gradlePluginPortal() also
+    redirects many plugin artifacts to Maven Central, so the mirror
+    goes before it too. One insertion per repositories block.
+    """
+    for gradle_file in sorted(GEN.rglob("*.gradle")) + sorted(
+        GEN.rglob("*.gradle.kts")
+    ):
+        if "build" in gradle_file.relative_to(GEN).parts[:-1]:
+            continue
+        text = gradle_file.read_text(encoding="utf-8")
+        if MAVEN_CENTRAL_MIRROR in text:
+            continue
+        if gradle_file.suffix == ".kts":
+            mirror_line = f'maven {{ url = uri("{MAVEN_CENTRAL_MIRROR}") }}'
+        else:
+            mirror_line = f"maven {{ url '{MAVEN_CENTRAL_MIRROR}' }}"
+        lines = text.splitlines(keepends=True)
+        out: list[str] = []
+        mirror_in_block = False
+        changed = False
+        for line in lines:
+            stripped = line.strip()
+            if re.search(r"\brepositories\s*\{", line) or re.search(
+                r"\b(pluginManagement|dependencyResolutionManagement|buildscript)\s*\{",
+                line,
+            ):
+                mirror_in_block = False
+            if not mirror_in_block and (
+                "mavenCentral()" in stripped or "gradlePluginPortal()" in stripped
+            ):
+                if re.search(r"\brepositories\s*\{", line):
+                    # Single-line block: keep the mirror inside the braces.
+                    line = re.sub(
+                        r"(\brepositories\s*\{)",
+                        r"\1 " + mirror_line + ";",
+                        line,
+                        count=1,
+                    )
+                else:
+                    indent = line[: len(line) - len(line.lstrip())]
+                    out.append(f"{indent}{mirror_line}\n")
+                mirror_in_block = True
+                changed = True
+            out.append(line)
+        if changed:
+            gradle_file.write_text("".join(out), encoding="utf-8")
+            print(f"patched repositories in {gradle_file}")
+
+
 def main() -> int:
     if not GEN.is_dir():
         raise fail(
@@ -167,6 +228,7 @@ def main() -> int:
     copy_kotlin_sources()
     copy_resources()
     patch_manifest()
+    patch_gradle_repositories()
     print("Rio Drive Android layer installed.")
     return 0
 
