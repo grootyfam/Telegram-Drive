@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "टेलीग्राम ड्राइव",
+    "app_title": "Rio Drive",
     "logout": "लॉग आउट",
     "signout_remote_unconfirmed": "इस डिवाइस से साइन आउट हो गया, लेकिन Telegram ने सत्र समाप्त होने की पुष्टि नहीं की। Telegram → सेटिंग्स → डिवाइस खोलें और वहाँ सत्र समाप्त करें।",
     "search_placeholder": "फाइलें खोजें...",

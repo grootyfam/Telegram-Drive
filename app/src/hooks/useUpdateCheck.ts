@@ -44,9 +44,12 @@ export function useUpdateCheck() {
     const checkGeneration = useRef(0);
     const lastCheckAt = useRef(0);
     const { settings, isLoaded } = useSettings();
-    const automaticChecks = isLoaded && settings.autoUpdate !== false;
+    // Rio Drive: upstream updater is disabled entirely.
+    const automaticChecks = false && isLoaded && settings.autoUpdate !== false;
 
     const checkForUpdates = useCallback((): Promise<UpdateCheckResult> => {
+        const updaterDisabled: boolean = true; // Rio Drive
+        if (updaterDisabled) return Promise.resolve({ version: currentVersion.current, error: null });
         if (checkPromise.current) return checkPromise.current;
         if (installPromise.current) return Promise.resolve({ version: currentVersion.current, error: null });
 

@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "退出",
     "signout_remote_unconfirmed": "已在此裝置上登出，但 Telegram 未確認工作階段已結束。請開啟 Telegram → 設定 → 裝置，並在那裡結束該工作階段。",
     "search_placeholder": "搜尋文件...",

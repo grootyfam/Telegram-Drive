@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "Log Out",
     "signout_remote_unconfirmed": "Signed out on this device, but Telegram did not confirm that the session was ended. Open Telegram → Settings → Devices and end it there.",
     "search_placeholder": "Search files...",

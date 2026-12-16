@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "Se déconnecter",
     "signout_remote_unconfirmed": "Vous êtes déconnecté sur cet appareil, mais Telegram n'a pas confirmé la fin de la session. Ouvrez Telegram → Paramètres → Appareils et terminez-la à cet endroit.",
     "search_placeholder": "Rechercher des fichiers...",

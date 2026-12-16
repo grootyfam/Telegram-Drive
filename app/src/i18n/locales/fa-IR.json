@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "از سیستم خارج شوید",
     "signout_remote_unconfirmed": "از این دستگاه خارج شدید، اما تلگرام پایان نشست را تأیید نکرد. تلگرام ← تنظیمات ← دستگاه‌ها را باز کنید و نشست را همان‌جا پایان دهید.",
     "search_placeholder": "جستجوی فایل ها...",

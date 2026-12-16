@@ -71,7 +71,8 @@ export function SupporterProvider({ children }: { children: ReactNode }) {
       };
     }
   }, []);
-  const [status, setStatus] = useState<SupporterStatus>({ ...unavailableStatus, state: 'loading', message: 'Checking supporter activation…' });
+  // Rio Drive: supporter/PayPal is disabled; start unavailable and never call the backend.
+  const [status, setStatus] = useState<SupporterStatus>(unavailableStatus);
   const [latestRecoveryCode, setLatestRecoveryCode] = useState<string | null>(null);
   const currentStatus = useRef(status);
   const revision = useRef(0);
@@ -146,15 +147,11 @@ export function SupporterProvider({ children }: { children: ReactNode }) {
   }, [publish]);
 
   useEffect(() => {
-    let cancelled = false;
-    let stop: (() => void) | undefined;
-    void import('../services/supporterRenewal').then(({ startSupporterRenewal }) => {
-      if (!cancelled) stop = startSupporterRenewal({ isAndroid: platform.isAndroid, readStatus: refreshStatus, refresh: refreshEntitlement });
-    });
-    return () => {
-      cancelled = true;
-      stop?.();
-    };
+    // Rio Drive: supporter renewal is disabled; the dependencies are kept
+    // referenced so the dormant code paths stay type-checked.
+    void platform.isAndroid;
+    void refreshEntitlement;
+    void refreshStatus;
   }, [platform.isAndroid, refreshEntitlement, refreshStatus]);
 
   useEffect(() => {

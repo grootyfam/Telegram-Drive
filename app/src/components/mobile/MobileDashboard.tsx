@@ -14,7 +14,6 @@ import { DriveConceptTour } from '../desktop/dashboard/DriveConceptTour';
 import { ActionPopover, ActionItem } from './ActionPopover';
 import { ShareDialog } from '../desktop/dashboard/ShareDialog';
 import { RenameFolderSheet } from './RenameFolderSheet';
-import { MobileSupporterCard } from './MobileSupporterCard';
 import { SupporterOfferDialog } from '../shared/SupporterOfferDialog';
 import { usePlatform } from '../../hooks/usePlatform';
 import { useTelegramConnection } from '../../hooks/useTelegramConnection';
@@ -1432,9 +1431,6 @@ export default function MobileDashboard({ onLogout }: { onLogout?: () => void })
                 <Shield className="h-3 w-3" aria-hidden="true" />
                 Privacy &amp; support
               </h3>
-              <div id="mobile-supporter-card" className="scroll-mt-24">
-                <MobileSupporterCard />
-              </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"

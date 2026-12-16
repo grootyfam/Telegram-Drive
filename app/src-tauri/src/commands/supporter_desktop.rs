@@ -12,7 +12,7 @@ use core::{CHECKOUT_SECRET_ACCOUNT, DEVICE_KEY_ACCOUNT};
 use keyring::Entry;
 use tauri::AppHandle;
 
-const KEYRING_SERVICE: &str = "com.cameronamer.telegramdrive.supporter";
+const KEYRING_SERVICE: &str = "com.grootyfam.riodrive.supporter";
 const TERMS_VERSION: &str = "2026-08-11";
 pub(super) const CURRENT_TERMS: &str = TERMS_VERSION;
 

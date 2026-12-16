@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "Sair",
     "signout_remote_unconfirmed": "Você saiu neste dispositivo, mas o Telegram não confirmou o encerramento da sessão. Abra Telegram → Configurações → Dispositivos e encerre-a por lá.",
     "search_placeholder": "Buscar arquivos...",

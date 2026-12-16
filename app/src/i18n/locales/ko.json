@@ -1,6 +1,6 @@
 {
   "common": {
-    "app_title": "Telegram Drive",
+    "app_title": "Rio Drive",
     "logout": "로그아웃",
     "signout_remote_unconfirmed": "이 기기에서 로그아웃했지만 Telegram에서 세션 종료를 확인하지 않았습니다. Telegram → 설정 → 기기를 열어 해당 세션을 종료하세요.",
     "search_placeholder": "파일 검색...",

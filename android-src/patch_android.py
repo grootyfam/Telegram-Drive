@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Install the Rio Drive Android layer into a `tauri android init` project.
+
+Run from the repository root after `npm run tauri -- android init` in app/:
+
+    python3 android-src/patch_android.py
+
+Idempotent: safe to run repeatedly. It
+  1. copies android-src/com/grootyfam/riodrive/*.kt into the generated
+     project, adapting the TauriActivity import from the generated
+     MainActivity (its package varies by Tauri CLI version),
+  2. copies res/xml/file_paths.xml for the FileProvider,
+  3. patches AndroidManifest.xml: permissions, share intent filters,
+     the UploadForegroundService (dataSync) and the FileProvider.
+
+Unlike upstream, this Android source is part of the fork's Corresponding
+Source under GPL-3.0 and is meant to be committed (see RIO-DRIVE.md).
+Only the generated project under app/src-tauri/gen/android stays ignored.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ANDROID_SRC = ROOT / "android-src"
+GEN = ROOT / "app" / "src-tauri" / "gen" / "android"
+APP_MAIN = GEN / "app" / "src" / "main"
+PACKAGE_PATH = Path("com/grootyfam/riodrive")
+
+PERMISSIONS = [
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.WAKE_LOCK",
+]
+
+SHARE_FILTER = """            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+"""
+
+SERVICE_AND_PROVIDER = """        <service
+            android:name="com.grootyfam.riodrive.UploadForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+"""
+
+
+def fail(message: str) -> "SystemExit":
+    return SystemExit(f"patch_android: {message}")
+
+
+def find_generated_main_activity() -> Path | None:
+    java_root = APP_MAIN / "java"
+    if not java_root.is_dir():
+        return None
+    for candidate in java_root.rglob("MainActivity.kt"):
+        return candidate
+    return None
+
+
+def tauri_imports(generated: Path | None) -> str:
+    """Imports the generated MainActivity used for TauriActivity etc."""
+    if generated is None:
+        return ""
+    imports = []
+    for line in generated.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("import ") and "TauriActivity" in stripped:
+            imports.append(stripped)
+    return "\n".join(imports)
+
+
+def copy_kotlin_sources() -> None:
+    generated = find_generated_main_activity()
+    imports = tauri_imports(generated)
+    target_dir = APP_MAIN / "java" / PACKAGE_PATH
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for source in sorted((ANDROID_SRC / PACKAGE_PATH).glob("*.kt")):
+        text = source.read_text(encoding="utf-8")
+        text = text.replace("// __TAURI_IMPORTS__", imports)
+        (target_dir / source.name).write_text(text, encoding="utf-8")
+        print(f"copied {source.name} -> {target_dir / source.name}")
+    # Remove a stale generated MainActivity in a different package so the
+    # manifest activity class resolves to ours only.
+    if generated is not None and generated.parent != target_dir:
+        generated.unlink()
+        print(f"removed stale generated {generated}")
+
+
+def copy_resources() -> None:
+    target = APP_MAIN / "res" / "xml" / "file_paths.xml"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ANDROID_SRC / "res" / "xml" / "file_paths.xml", target)
+    print(f"copied file_paths.xml -> {target}")
+
+
+def patch_manifest() -> None:
+    manifest_path = APP_MAIN / "AndroidManifest.xml"
+    if not manifest_path.is_file():
+        raise fail(f"{manifest_path} not found; run `tauri android init` first")
+    text = manifest_path.read_text(encoding="utf-8")
+    original = text
+
+    # 1. Permissions, inserted right after the <manifest ...> opening tag.
+    missing = [p for p in PERMISSIONS if f'android:name="{p}"' not in text]
+    if missing:
+        block = "".join(
+            f'    <uses-permission android:name="{p}" />\n' for p in missing
+        )
+        text, count = re.subn(r"(<manifest\b[^>]*>\n)", r"\1" + block, text, count=1)
+        if count == 0:
+            raise fail("could not find <manifest> opening tag")
+
+    # 2. Share intent filter inside the MainActivity <activity> element.
+    if "android.intent.action.SEND" not in text:
+        activity = re.search(
+            r"(<activity\b[^>]*android:name=\"[^\"]*MainActivity\"[^>]*>)", text
+        )
+        if activity is None:
+            raise fail("MainActivity <activity> not found in manifest")
+        if activity.group(1).rstrip().endswith("/>"):
+            raise fail("MainActivity activity is self-closing; cannot add intent filter")
+        text = text[: activity.end()] + "\n" + SHARE_FILTER + text[activity.end() :]
+
+    # 3. Foreground service + FileProvider before </application>.
+    additions = ""
+    if "UploadForegroundService" not in text:
+        additions += SERVICE_AND_PROVIDER.split("<provider")[0]
+    if "androidx.core.content.FileProvider" not in text:
+        additions += "<provider" + SERVICE_AND_PROVIDER.split("<provider", 1)[1]
+    if additions:
+        if "</application>" not in text:
+            raise fail("</application> not found in manifest")
+        text = text.replace("</application>", additions + "    </application>", 1)
+
+    if text != original:
+        manifest_path.write_text(text, encoding="utf-8")
+        print(f"patched {manifest_path}")
+    else:
+        print(f"manifest already patched: {manifest_path}")
+
+
+def main() -> int:
+    if not GEN.is_dir():
+        raise fail(
+            f"{GEN} not found; run `npm run tauri -- android init` in app/ first"
+        )
+    copy_kotlin_sources()
+    copy_resources()
+    patch_manifest()
+    print("Rio Drive Android layer installed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

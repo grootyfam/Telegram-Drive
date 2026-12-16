@@ -610,8 +610,10 @@ fn recovery_presence_for_status(
 static SPONSOR_OFFLINE_UNTIL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 pub(crate) fn sponsor_requests_suppressed() -> bool {
+    // Rio Drive: sponsor/ad requests are always suppressed.
     let until = SPONSOR_OFFLINE_UNTIL.load(std::sync::atomic::Ordering::Acquire);
-    until > 0 && unix_time() <= until
+    let _ = until;
+    true
 }
 
 fn cache_verified_access(claims: &EntitlementClaims, now: i64) {

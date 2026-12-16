@@ -27,11 +27,9 @@ CompiledApps/
 Error.html
 **/LatestError.html
 
-# Android local builds
-# Local build, signing and verification tools are never published.
-/app/scripts/*android*
-/app/src-tauri/src/jni_cache.rs
-/app/src-tauri/src/jni_cache/
+# Android generated project and signing material are never published.
+# Rio Drive difference: our own Android layer (android-src/) and
+# app/src-tauri/src/jni_cache.rs ARE committed as GPL Corresponding Source.
 /scripts/generate-gradle-sbom.cjs
 /android/
 /app/src-tauri/gen/android/

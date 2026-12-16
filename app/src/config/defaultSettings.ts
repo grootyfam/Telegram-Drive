@@ -4,7 +4,7 @@ export const DEFAULT_SETTINGS: Settings = {
   viewMode: 'grid',
   fileSortField: 'name',
   fileSortDirection: 'asc',
-  autoUpdate: true,
+  autoUpdate: false, // Rio Drive: no upstream updater
   maxConcurrentUploads: 6,
   strictUploadOrder: false,
   maxConcurrentDownloads: 6,
@@ -14,7 +14,7 @@ export const DEFAULT_SETTINGS: Settings = {
   videoFilenameCaption: true,
   language: 'system',
   crashReportingEnabled: false,
-  crashReportingConsentSeen: false,
+  crashReportingConsentSeen: true, // Rio Drive: crash reporting disabled, no consent prompt
   telegramSettingsSyncEnabled: false,
   supporterMode: false,
   supporterPromptLastShownAt: 0,

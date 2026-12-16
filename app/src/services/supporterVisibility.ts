@@ -13,7 +13,8 @@ interface SupporterVisibilityStatus {
 }
 
 export function shouldShowSponsorContent(status: SupporterVisibilityStatus): boolean {
-  return status.state !== 'loading' && !status.ad_free;
+  // Rio Drive: sponsor content is disabled entirely.
+  return false && status.state !== 'loading' && !status.ad_free;
 }
 
 export function sponsorAdCooldownRemaining(
@@ -27,7 +28,8 @@ export function sponsorAdCooldownRemaining(
 }
 
 export function shouldOfferNewSupporterPurchase(status: SupporterVisibilityStatus): boolean {
-  return status.state === 'inactive' && !status.ad_free && !status.recovery_code_saved;
+  // Rio Drive: no supporter purchase is offered.
+  return false && status.state === 'inactive' && !status.ad_free && !status.recovery_code_saved;
 }
 
 export function announceSupporterValueMoment(moment: SupporterValueMoment): void {

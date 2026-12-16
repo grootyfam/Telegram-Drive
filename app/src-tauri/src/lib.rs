@@ -107,7 +107,7 @@ pub mod file_export;
 pub mod file_inventory;
 pub mod fmp4_remux;
 pub mod folder_layout;
-// The cache implementation is supplied only by the private checkout.
+// Rio Drive: implemented in-tree (upstream keeps this module private).
 #[rustfmt::skip]
 #[cfg(target_os = "android")]
 mod jni_cache;
@@ -1131,7 +1131,7 @@ pub fn run() {
                                             let _ = crate::jni_cache::set_class_loader(class_loader_global);
                                         }
 
-                                        let class_name_jstr = match env.new_string("com.cameronamer.telegramdrive.MainActivity") {
+                                        let class_name_jstr = match env.new_string("com.grootyfam.riodrive.MainActivity") {
                                             Ok(s) => Some(s),
                                             Err(e) => {
                                                 log::error!("JNI: Failed to create MainActivity class name string: {}", e);
