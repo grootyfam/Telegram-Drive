@@ -141,5 +141,46 @@ case "$focus" in
         ;;
 esac
 
-echo "SMOKE TEST PASSED: $PACKAGE stayed alive for ${WAIT_SECONDS}s (pid=$pid)"
+# Process-alive is not enough: a white/blank WebView also stays alive.
+# Verify the first-run setup/login screen actually rendered. On a fresh
+# install the frontend shows AuthWizard's setup step: title "Rio Drive"
+# (common.app_title) with "API ID" / "API Hash" fields (auth.api_id /
+# auth.api_hash; Indonesian locale: "ID API" / "Hash API"). Evidence:
+# a screenshot (saved as smoke-screenshot.png in the working directory)
+# plus the uiautomator hierarchy dump, whose visible texts are printed
+# to the CI log. Poll, because the frontend may still be loading.
+verify_login_screen() {
+    local dump_texts=""
+    for attempt in $(seq 1 15); do
+        "${ADB[@]}" shell uiautomator dump /sdcard/window_dump.xml >/dev/null 2>&1 || true
+        dump_texts="$("${ADB[@]}" shell cat /sdcard/window_dump.xml 2>/dev/null | tr -d '\r' \
+            | grep -oE 'text="[^"]+"' | sed 's/^text="//; s/"$//' | grep -v '^$' | sort -u)"
+        if printf '%s\n' "$dump_texts" | grep -qE '^(API ID|ID API)$' \
+            && printf '%s\n' "$dump_texts" | grep -qE '^(API Hash|Hash API)$'; then
+            echo "Login/setup screen verified on attempt $attempt. Visible UI texts:"
+            printf '%s\n' "$dump_texts" | sed 's/^/  UI: /'
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Login/setup screen NOT verified. Last visible UI texts:"
+    printf '%s\n' "$dump_texts" | sed 's/^/  UI: /'
+    return 1
+}
+
+echo "== Verifying login/setup screen rendered =="
+"${ADB[@]}" exec-out screencap -p > smoke-screenshot.png 2>/dev/null || true
+if [ -s smoke-screenshot.png ]; then
+    echo "Screenshot saved: smoke-screenshot.png ($(wc -c < smoke-screenshot.png) bytes)"
+else
+    echo "WARNING: screenshot capture produced no file"
+fi
+if ! verify_login_screen; then
+    # Refresh the screenshot at the failing state for the record.
+    "${ADB[@]}" exec-out screencap -p > smoke-screenshot.png 2>/dev/null || true
+    dump_logs
+    fail "app alive but login/setup screen (API ID / API Hash) not shown"
+fi
+
+echo "SMOKE TEST PASSED: $PACKAGE stayed alive for ${WAIT_SECONDS}s (pid=$pid) and login/setup screen rendered"
 exit 0
