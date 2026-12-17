@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Rio Drive Android smoke test.
+#
+# Installs the debug APK on an already-running emulator/device, launches
+# the app, waits, and fails (exit non-zero) if the process does not stay
+# alive. On failure it prints the relevant logcat so the crash reason is
+# visible in CI instead of only on Rio's phone.
+#
+# Usage:
+#   android-src/smoke-test.sh [path-to-apk]
+#   APK_PATH=path/to/app.apk android-src/smoke-test.sh
+#
+# Environment:
+#   APK_PATH        APK to install (or pass as first argument)
+#   PACKAGE         app package (default com.grootyfam.riodrive)
+#   ACTIVITY        launcher activity (default .MainActivity)
+#   WAIT_SECONDS    seconds to wait after launch (default 20)
+#   ANDROID_SERIAL  adb serial, when several devices are attached
+#
+# The script expects adb on PATH and a booted emulator/device. In GitHub
+# Actions, run it inside reactivecircus/android-emulator-runner via its
+# `script:` input, or after booting an emulator manually.
+
+set -u
+
+APK_PATH="${1:-${APK_PATH:-}}"
+PACKAGE="${PACKAGE:-com.grootyfam.riodrive}"
+ACTIVITY="${ACTIVITY:-.MainActivity}"
+WAIT_SECONDS="${WAIT_SECONDS:-20}"
+
+fail() {
+    echo "SMOKE TEST FAILED: $*" >&2
+    exit 1
+}
+
+command -v adb >/dev/null 2>&1 || fail "adb not found on PATH"
+[ -n "$APK_PATH" ] || fail "no APK path given (argument or APK_PATH env)"
+[ -f "$APK_PATH" ] || fail "APK not found: $APK_PATH"
+
+ADB=(adb)
+if [ -n "${ANDROID_SERIAL:-}" ]; then
+    ADB=(adb -s "$ANDROID_SERIAL")
+fi
+
+echo "== Waiting for device =="
+"${ADB[@]}" wait-for-device || fail "no device/emulator available"
+# Wait until Android has finished booting (emulator-runner usually already
+# guarantees this, but a manual boot may not).
+for _ in $(seq 1 60); do
+    booted="$("${ADB[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+    [ "$booted" = "1" ] && break
+    sleep 2
+done
+echo "Device: $("${ADB[@]}" shell getprop ro.product.model 2>/dev/null | tr -d '\r') / Android $("${ADB[@]}" shell getprop ro.build.version.release 2>/dev/null | tr -d '\r')"
+
+dump_logs() {
+    echo "== logcat (AndroidRuntime / libc / app) =="
+    # Full dump first (bounded), then the crash-focused slice.
+    "${ADB[@]}" logcat -d -t 400 2>/dev/null | tail -n 200 || true
+    echo "== logcat crash slice =="
+    "${ADB[@]}" logcat -d 2>/dev/null \
+        | grep -E "AndroidRuntime|FATAL EXCEPTION|libc|DEBUG|${PACKAGE}|UnsatisfiedLinkError|dlopen|panic|Rio Drive" \
+        | tail -n 200 || true
+    echo "== crash file written by the app (if any) =="
+    "${ADB[@]}" shell run-as "$PACKAGE" cat files/crash-terakhir.txt 2>/dev/null \
+        || echo "(no crash-terakhir.txt or run-as unavailable)"
+}
+
+echo "== Installing $APK_PATH =="
+"${ADB[@]}" install -r "$APK_PATH" || fail "adb install failed"
+
+echo "== Clearing logcat and launching $PACKAGE/$ACTIVITY =="
+"${ADB[@]}" logcat -c || true
+"${ADB[@]}" shell am force-stop "$PACKAGE" || true
+"${ADB[@]}" shell am start -n "$PACKAGE/$ACTIVITY" || fail "am start failed"
+
+echo "== Waiting ${WAIT_SECONDS}s =="
+sleep "$WAIT_SECONDS"
+
+pid="$("${ADB[@]}" shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+if [ -z "$pid" ]; then
+    echo "Process $PACKAGE is not running after ${WAIT_SECONDS}s."
+    dump_logs
+    fail "app died during startup"
+fi
+
+# Also make sure the activity is actually in the foreground, not a
+# zombie process behind a crash dialog.
+focus="$("${ADB[@]}" shell dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
+echo "Process alive: pid=$pid"
+echo "Focus: $focus"
+case "$focus" in
+    *"$PACKAGE"*) ;;
+    *)
+        echo "WARNING: $PACKAGE is running but not focused."
+        dump_logs
+        fail "app process alive but activity not in foreground"
+        ;;
+esac
+
+echo "SMOKE TEST PASSED: $PACKAGE stayed alive for ${WAIT_SECONDS}s (pid=$pid)"
+exit 0

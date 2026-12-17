@@ -2,6 +2,80 @@
 //! silently. Runs before any window exists, so it uses a native dialog and
 //! plain English: the translated interface has not been loaded yet.
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// File the Android activity reads on the next launch to show what failed.
+/// Must match `CRASH_FILE` in MainActivity.kt.
+pub const CRASH_FILE_NAME: &str = "crash-terakhir.txt";
+
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remember where the app data directory is, as early in setup as possible,
+/// so a later startup failure (or a Rust panic) can leave its message where
+/// the Android activity will find and display it on the next launch.
+/// On Android the Tauri app data directory is the activity's filesDir,
+/// which is exactly where MainActivity looks for the crash file.
+pub fn remember_data_dir(directory: &Path) {
+    let _ = DATA_DIR.set(directory.to_path_buf());
+}
+
+/// Best-effort: persist a startup failure/panic message for the next launch.
+/// Never panics and never sends anything anywhere.
+pub fn record_for_next_launch(headline: &str, detail: &str) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(directory) = DATA_DIR.get() {
+        candidates.push(directory.clone());
+    }
+    if let Some(log_file) = crate::app_log::file_path() {
+        if let Some(directory) = log_file.parent() {
+            candidates.push(directory.to_path_buf());
+            if let Some(parent) = directory.parent() {
+                candidates.push(parent.to_path_buf());
+            }
+        }
+    }
+    let body = format!(
+        "{headline}\n\n{}\n",
+        crate::app_log::redact(detail.trim())
+    );
+    for directory in candidates {
+        if std::fs::create_dir_all(&directory).is_ok()
+            && std::fs::write(directory.join(CRASH_FILE_NAME), &body).is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// Install a panic hook that records the panic for the next launch before
+/// chaining to the previous hook. A Rust panic that crosses the JNI/FFI
+/// boundary aborts the process without any Java exception, so without this
+/// the app would white-screen and vanish with no trace Rio could screenshot.
+pub fn install_panic_recorder() {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    if INSTALLED.set(()).is_err() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|location| format!("{}:{}", location.file(), location.line()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        let payload = if let Some(message) = info.payload().downcast_ref::<&str>() {
+            (*message).to_string()
+        } else if let Some(message) = info.payload().downcast_ref::<String>() {
+            message.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        record_for_next_launch(
+            "Rio Drive crash (Rust panic)",
+            &format!("Location: {location}\nPanic: {payload}"),
+        );
+        previous(info);
+    }));
+}
 
 /// What to tell the user for a setup error. Kept separate from the dialog so
 /// the same text reaches the log and can be checked without a display.
@@ -54,6 +128,11 @@ pub fn report(error: &str) {
     log::logger().flush();
     let message = describe(error, log_file.as_deref());
     eprintln!("{message}");
+    // Android has no native dialog here; without this record the process
+    // would exit(1) after a white screen and Rio would have nothing to
+    // screenshot. The activity shows this file on the next launch.
+    #[cfg(target_os = "android")]
+    record_for_next_launch("Rio Drive gagal start (startup error)", &message);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {

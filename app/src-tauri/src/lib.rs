@@ -792,6 +792,12 @@ struct CachedFileEntry {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn cmd_list_cached_files() -> Result<Vec<CachedFileEntry>, String> {
+    // Same ndk_context race guard as the pending-share commands: the
+    // frontend queries this on mount, possibly before JNI init finished,
+    // and android_context() panics instead of returning an error.
+    if crate::jni_cache::get_main_activity_jclass().is_none() {
+        return Ok(Vec::new());
+    }
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|e| format!("Failed to resolve JVM: {}", e))?;
@@ -996,6 +1002,9 @@ pub(crate) fn application_context() -> tauri::Context<tauri::Wry> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Record Rust panics where the next launch can show them; a panic
+    // crossing the JNI boundary aborts with no Java exception to catch.
+    startup_failure::install_panic_recorder();
     let mut context = application_context();
     if let Err(error) = startup_smoke::configure(&mut context) {
         eprintln!("Packaged startup smoke refused: {error}");
@@ -1055,6 +1064,12 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
+            // First: remember the data directory so any later setup
+            // failure can leave a message the next launch displays,
+            // instead of a white screen followed by a silent exit.
+            if let Ok(data_directory) = app.path().app_data_dir() {
+                startup_failure::remember_data_dir(&data_directory);
+            }
             startup_smoke::validate_profile(app.handle())?;
             app.manage(file_export::ExportJobs::default());
             // Attach the log file first so every later setup failure is
@@ -1115,60 +1130,141 @@ pub fn run() {
                     // race between the init and subsequent usage.
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.with_webview(|webview| {
-                            webview.jni_handle().exec(|env, context, _webview| {
-                                // 1. Initialize ndk-context with the JVM and Activity pointers
-                                if let Ok(vm) = env.get_java_vm() {
-                                    unsafe {
-                                        let _ = ndk_context::initialize_android_context(
-                                            vm.get_java_vm_pointer().cast(),
-                                            context.as_raw().cast(),
-                                        );
-                                    }
-                                    log::info!("JNI: Successfully initialized ndk-context globally.");
-                                } else {
-                                    log::error!("JNI: Failed to get JavaVM from JNIEnv");
-                                    return;
-                                }
-
-                                // 2. Cache ClassLoader and MainActivity class references
-                                //    Using the same JNI env avoids the race condition where
-                                //    ndk_context::android_context() was called before init completed.
-                                if let Ok(class_loader_val) = env.call_method(
-                                    &context,
-                                    "getClassLoader",
-                                    "()Ljava/lang/ClassLoader;",
-                                    &[],
-                                ) {
-                                    if let Ok(class_loader_obj) = class_loader_val.l() {
-                                        if let Ok(class_loader_global) = env.new_global_ref(&class_loader_obj) {
-                                            let _ = crate::jni_cache::set_class_loader(class_loader_global);
+                            // This callback runs asynchronously on the WebView
+                            // thread, so the catch_unwind around setup does
+                            // NOT cover it: a panic here would cross the JNI
+                            // boundary and abort the process after a white
+                            // screen. Guard the whole callback locally.
+                            let callback_result = std::panic::catch_unwind(
+                                std::panic::AssertUnwindSafe(|| {
+                                    webview.jni_handle().exec(|env, context, _webview| {
+                                        // 1. Initialize ndk-context. If the
+                                        // runtime (wry/TauriActivity) already
+                                        // initialized it, initialize_android_context
+                                        // panics; that must not kill startup.
+                                        match env.get_java_vm() {
+                                            Ok(vm) => {
+                                                let vm_pointer =
+                                                    vm.get_java_vm_pointer().cast();
+                                                let context_pointer = context.as_raw().cast();
+                                                let init_result = std::panic::catch_unwind(
+                                                    std::panic::AssertUnwindSafe(|| unsafe {
+                                                        ndk_context::initialize_android_context(
+                                                            vm_pointer,
+                                                            context_pointer,
+                                                        )
+                                                    }),
+                                                );
+                                                match init_result {
+                                                    Ok(()) => log::info!(
+                                                        "JNI: ndk-context initialized."
+                                                    ),
+                                                    Err(_) => log::warn!(
+                                                        "JNI: ndk-context was already initialized; continuing."
+                                                    ),
+                                                }
+                                            }
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: Failed to get JavaVM from JNIEnv: {error}"
+                                                );
+                                                let _ = env.exception_clear();
+                                                return;
+                                            }
                                         }
 
-                                        let class_name_jstr = match env.new_string("com.grootyfam.riodrive.MainActivity") {
-                                            Ok(s) => Some(s),
-                                            Err(e) => {
-                                                log::error!("JNI: Failed to create MainActivity class name string: {}", e);
-                                                None
+                                        // 2. Cache ClassLoader and MainActivity.
+                                        // Every failed JNI call can leave a Java
+                                        // exception pending; clear it before any
+                                        // further JNI work or returning to Java,
+                                        // otherwise the runtime aborts the process.
+                                        let class_loader_obj = match env
+                                            .call_method(
+                                                &context,
+                                                "getClassLoader",
+                                                "()Ljava/lang/ClassLoader;",
+                                                &[],
+                                            )
+                                            .and_then(|value| value.l())
+                                        {
+                                            Ok(loader) => loader,
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: getClassLoader failed: {error}"
+                                                );
+                                                let _ = env.exception_clear();
+                                                return;
                                             }
                                         };
-                                        if let Some(class_name_jstr) = class_name_jstr {
-                                            if let Ok(main_class_obj_val) = env.call_method(
+                                        match env.new_global_ref(&class_loader_obj) {
+                                            Ok(global) => {
+                                                crate::jni_cache::set_class_loader(global)
+                                            }
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: ClassLoader global ref failed: {error}"
+                                                );
+                                                let _ = env.exception_clear();
+                                            }
+                                        }
+                                        let class_name = match env.new_string(
+                                            "com.grootyfam.riodrive.MainActivity",
+                                        ) {
+                                            Ok(name) => name,
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: class name string failed: {error}"
+                                                );
+                                                let _ = env.exception_clear();
+                                                return;
+                                            }
+                                        };
+                                        let main_class_obj = match env
+                                            .call_method(
                                                 &class_loader_obj,
                                                 "loadClass",
                                                 "(Ljava/lang/String;)Ljava/lang/Class;",
-                                                &[jni::objects::JValue::from(&class_name_jstr)],
-                                            ) {
-                                                if let Ok(main_class_obj) = main_class_obj_val.l() {
-                                                    if let Ok(main_class_global) = env.new_global_ref(main_class_obj) {
-                                                        let _ = crate::jni_cache::set_main_activity_class(main_class_global);
-                                                        log::info!("JNI: Successfully cached MainActivity class reference globally.");
-                                                    }
-                                                }
+                                                &[jni::objects::JValue::from(&class_name)],
+                                            )
+                                            .and_then(|value| value.l())
+                                        {
+                                            Ok(class) => class,
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: loadClass MainActivity failed: {error}"
+                                                );
+                                                let _ = env.exception_clear();
+                                                return;
+                                            }
+                                        };
+                                        match env.new_global_ref(main_class_obj) {
+                                            Ok(global) => {
+                                                crate::jni_cache::set_main_activity_class(
+                                                    global,
+                                                );
+                                                log::info!(
+                                                    "JNI: MainActivity class cached globally."
+                                                );
+                                            }
+                                            Err(error) => {
+                                                log::error!(
+                                                    "JNI: MainActivity global ref failed: {error}"
+                                                );
+                                                let _ = env.exception_clear();
                                             }
                                         }
-                                    }
-                                }
-                            });
+                                    });
+                                }),
+                            );
+                            if let Err(error) = callback_result {
+                                log::error!(
+                                    "JNI: WebView-thread initialization panicked (caught): {error:?}"
+                                );
+                                crate::startup_failure::record_for_next_launch(
+                                    "Rio Drive: inisialisasi JNI gagal",
+                                    &format!("{error:?}"),
+                                );
+                            }
                         });
                     }
                 }));

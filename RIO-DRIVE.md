@@ -62,6 +62,16 @@ berjalan di HP Rio bisa diaudit dan di-build sendiri.
    adaptive icon) karena push snapshot connector GitHub tidak bisa
    membawa binary PNG; `patch_android.py` men-decode dan menimpa
    `mipmap-*/ic_launcher*.png` hasil `tauri android init`.
+8. **Crash startup tidak lagi diam** — kegagalan setup Rust dan panic
+   Rust dicatat ke `crash-terakhir.txt` di storage privat aplikasi dan
+   ditampilkan sebagai dialog pada peluncuran berikutnya (selain crash
+   handler Java di `MainActivity.kt`), supaya penyebabnya bisa
+   di-screenshot. Inisialisasi JNI di thread WebView dilindungi
+   `catch_unwind` dan exception Java yang tertinggal selalu dibersihkan.
+9. **Smoke test emulator** — `android-src/smoke-test.sh` memasang APK
+   ke emulator/device yang sudah boot, menjalankan aplikasi, menunggu,
+   dan gagal (exit non-zero) sambil mencetak logcat bila proses mati.
+   Dipakai di CI lewat `reactivecircus/android-emulator-runner`.
 
 ## Cara build
 
