@@ -16,7 +16,11 @@ Idempotent: safe to run repeatedly. It
      decodes android-src/icon.png.b64 / icon_foreground.png.b64 (base64
      text because the GitHub connector snapshot push cannot carry PNG
      binaries) over every generated mipmap-*/ic_launcher*.png,
-  5. puts Google's Maven Central mirror first in every generated Gradle
+  5. packages libc++_shared.so from the NDK into jniLibs (build.rs
+     links c++_shared, which is not an Android system library; without
+     it the app dies on launch with UnsatisfiedLinkError) and adds a
+     Gradle pickFirsts rule so a duplicate copy cannot fail packaging,
+  6. puts Google's Maven Central mirror first in every generated Gradle
      repositories block (Maven Central rate-limits GitHub-hosted runner
      IPs with HTTP 429; the mirror serves the same artifacts and Gradle
      still falls back to mavenCentral()/gradlePluginPortal() on a 404).
@@ -29,6 +33,7 @@ Only the generated project under app/src-tauri/gen/android stays ignored.
 from __future__ import annotations
 
 import base64
+import os
 import re
 import shutil
 import sys
@@ -195,6 +200,93 @@ def install_icons() -> None:
         print(f"installed icon -> {target}")
 
 
+
+def find_libcpp_shared() -> Path | None:
+    """Locate the NDK's arm64 libc++_shared.so in the CI environment."""
+    candidates: list[Path] = []
+    for var in ("NDK_HOME", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"):
+        value = os.environ.get(var)
+        if value:
+            candidates.append(Path(value))
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        value = os.environ.get(var)
+        if value:
+            candidates.extend(sorted((Path(value) / "ndk").glob("*"), reverse=True))
+    for ndk in candidates:
+        matches = sorted(
+            ndk.glob(
+                "toolchains/llvm/prebuilt/*/sysroot/usr/lib/"
+                "aarch64-linux-android/libc++_shared.so"
+            )
+        )
+        if matches:
+            return matches[0]
+    return None
+
+
+def install_libcpp_shared() -> None:
+    """Package libc++_shared.so so the native library can load.
+
+    app/src-tauri/build.rs links c++_shared on Android. libc++ is not
+    part of the Android system image, so the .so must ship inside the
+    APK; the generated Tauri project does not guarantee that, and a
+    missing copy is a launch-time UnsatisfiedLinkError (force close
+    before any UI). Fail the patch loudly instead of shipping that.
+    """
+    source = find_libcpp_shared()
+    if source is None:
+        raise fail(
+            "libc++_shared.so not found under NDK_HOME/ANDROID_NDK_HOME/"
+            "ANDROID_HOME; refusing to build an APK that crashes on launch"
+        )
+    target_dir = APP_MAIN / "jniLibs" / "arm64-v8a"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "libc++_shared.so"
+    shutil.copyfile(source, target)
+    print(f"installed {source} -> {target}")
+    patch_gradle_packaging()
+
+
+def patch_gradle_packaging() -> None:
+    """Add pickFirsts for libc++_shared.so to the app Gradle file.
+
+    Another dependency may bundle the same library; without a rule,
+    duplicate native libraries fail the packaging step.
+    """
+    for name in ("build.gradle.kts", "build.gradle"):
+        gradle_file = GEN / "app" / name
+        if not gradle_file.is_file():
+            continue
+        text = gradle_file.read_text(encoding="utf-8")
+        if "libc++_shared.so" in text:
+            print(f"packaging rule already present in {gradle_file}")
+            return
+        if name.endswith(".kts"):
+            block = (
+                "    packaging {\n"
+                "        jniLibs {\n"
+                '            pickFirsts += "lib/arm64-v8a/libc++_shared.so"\n'
+                "        }\n"
+                "    }\n"
+            )
+        else:
+            block = (
+                "    packaging {\n"
+                "        jniLibs {\n"
+                "            pickFirsts += 'lib/arm64-v8a/libc++_shared.so'\n"
+                "        }\n"
+                "    }\n"
+            )
+        new_text, count = re.subn(
+            r"(?m)^(android\s*\{\n)", r"\1" + block, text, count=1
+        )
+        if count == 0:
+            raise fail(f"android {{ }} block not found in {gradle_file}")
+        gradle_file.write_text(new_text, encoding="utf-8")
+        print(f"patched packaging in {gradle_file}")
+        return
+    raise fail(f"no app build.gradle(.kts) under {GEN / 'app'}")
+
 MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
 
 
@@ -260,6 +352,7 @@ def main() -> int:
     copy_kotlin_sources()
     copy_resources()
     install_icons()
+    install_libcpp_shared()
     patch_manifest()
     patch_gradle_repositories()
     print("Rio Drive Android layer installed.")

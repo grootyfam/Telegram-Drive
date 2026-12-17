@@ -8,6 +8,7 @@ package com.grootyfam.riodrive
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.ContentValues
 import android.content.Context
@@ -59,7 +60,9 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         appContext = applicationContext
         activityRef = WeakReference(this)
+        installCrashHandler()
         super.onCreate(savedInstanceState)
+        showPreviousCrashIfAny()
         applyPrivacyScreen()
         requestNotificationPermissionIfNeeded()
         handleShareIntent(intent)
@@ -86,6 +89,47 @@ class MainActivity : TauriActivity() {
             authResult.set(resultCode == Activity.RESULT_OK)
             authLatch?.countDown()
         }
+    }
+
+    /**
+     * Last-resort crash recorder: writes the stack trace to
+     * filesDir/crash-terakhir.txt (app-private storage, never sent
+     * anywhere) so the next launch can show what actually failed
+     * instead of a silent force close. The previous handler still runs,
+     * so Android's normal crash behaviour is unchanged.
+     */
+    private fun installCrashHandler() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val file = File(filesDir, CRASH_FILE)
+                file.writeText(
+                    "Rio Drive crash ${java.util.Date()}\n" +
+                        "Thread: ${thread.name}\n\n" +
+                        error.stackTraceToString()
+                )
+            } catch (_: Exception) {
+                // Recording must never mask the original crash.
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun showPreviousCrashIfAny() {
+        val file = File(filesDir, CRASH_FILE)
+        if (!file.isFile) return
+        val report = try {
+            file.readText()
+        } catch (_: Exception) {
+            return
+        }
+        if (report.isBlank()) return
+        AlertDialog.Builder(this)
+            .setTitle("Rio Drive sebelumnya crash")
+            .setMessage(report.take(1500))
+            .setPositiveButton("OK") { _, _ -> file.delete() }
+            .setCancelable(false)
+            .show()
     }
 
     private fun applyPrivacyScreen() {
@@ -136,6 +180,7 @@ class MainActivity : TauriActivity() {
 
     companion object {
         private const val PREFS = "rio_drive"
+        private const val CRASH_FILE = "crash-terakhir.txt"
         private const val SECRET_PREFS = "rio_drive_secrets"
         private const val KEY_ALIAS = "rio-drive-secret-v1"
         private const val KEY_PRIVACY_SCREEN = "privacy_screen"

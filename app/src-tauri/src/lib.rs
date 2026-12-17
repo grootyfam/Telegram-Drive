@@ -709,6 +709,14 @@ fn cmd_get_android_playback_history() -> Result<Vec<AndroidPlaybackHistoryEntry>
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn cmd_get_pending_share_count() -> Result<i32, String> {
+    // Guard the ndk_context race: android_context() panics if the
+    // with_webview JNI init has not run yet, and the frontend polls this
+    // command on mount. The JNI cache is populated in that same init, so
+    // an empty cache means "not ready yet" — report 0 and let the next
+    // poll pick the count up instead of aborting the process.
+    if crate::jni_cache::get_main_activity_jclass().is_none() {
+        return Ok(0);
+    }
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|e| format!("Failed to resolve JVM: {}", e))?;
@@ -738,6 +746,11 @@ fn cmd_get_pending_share_count() -> Result<i32, String> {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn cmd_get_pending_android_transfer_action() -> Result<String, String> {
+    // Same ndk_context race guard as cmd_get_pending_share_count: the
+    // frontend polls this on mount, possibly before JNI init finished.
+    if crate::jni_cache::get_main_activity_jclass().is_none() {
+        return Ok(String::new());
+    }
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|error| format!("Failed to resolve JVM: {error}"))?;
