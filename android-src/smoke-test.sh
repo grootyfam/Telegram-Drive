@@ -28,6 +28,20 @@ PACKAGE="${PACKAGE:-com.grootyfam.riodrive}"
 ACTIVITY="${ACTIVITY:-.MainActivity}"
 WAIT_SECONDS="${WAIT_SECONDS:-20}"
 
+if [ -z "$APK_PATH" ]; then
+    # reactivecircus/android-emulator-runner runs each line of its script:
+    # input in a separate shell, so a variable assigned on a previous line
+    # (APK=$(ls dist-apk-x86/*.apk)) never reaches this script and "$APK"
+    # expands to an empty argument. Fall back to the APK the workflow
+    # collected, x86_64 first because that is the emulator build.
+    for candidate in dist-apk-x86/*.apk dist-apk/*.apk; do
+        if [ -f "$candidate" ]; then
+            APK_PATH="$candidate"
+            break
+        fi
+    done
+fi
+
 fail() {
     echo "SMOKE TEST FAILED: $*" >&2
     exit 1
