@@ -16,10 +16,11 @@ Idempotent: safe to run repeatedly. It
      decodes android-src/icon.png.b64 / icon_foreground.png.b64 (base64
      text because the GitHub connector snapshot push cannot carry PNG
      binaries) over every generated mipmap-*/ic_launcher*.png,
-  5. packages libc++_shared.so from the NDK into jniLibs (build.rs
-     links c++_shared, which is not an Android system library; without
-     it the app dies on launch with UnsatisfiedLinkError) and adds a
-     Gradle pickFirsts rule so a duplicate copy cannot fail packaging,
+  5. packages libc++_shared.so from the NDK into jniLibs for arm64-v8a
+     (Rio's phone) and x86_64 (emulator smoke test) (build.rs links
+     c++_shared, which is not an Android system library; without it the
+     app dies on launch with UnsatisfiedLinkError) and adds Gradle
+     pickFirsts rules so duplicate copies cannot fail packaging,
   6. puts Google's Maven Central mirror first in every generated Gradle
      repositories block (Maven Central rate-limits GitHub-hosted runner
      IPs with HTTP 429; the mirror serves the same artifacts and Gradle
@@ -201,8 +202,16 @@ def install_icons() -> None:
 
 
 
-def find_libcpp_shared() -> Path | None:
-    """Locate the NDK's arm64 libc++_shared.so in the CI environment."""
+# jniLibs ABI directory -> NDK sysroot triple. arm64-v8a is Rio's phone
+# (required); x86_64 is for the emulator smoke test build.
+LIBCPP_ABIS = {
+    "arm64-v8a": "aarch64-linux-android",
+    "x86_64": "x86_64-linux-android",
+}
+
+
+def find_libcpp_shared(triple: str) -> Path | None:
+    """Locate the NDK's libc++_shared.so for one target triple."""
     candidates: list[Path] = []
     for var in ("NDK_HOME", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"):
         value = os.environ.get(var)
@@ -216,7 +225,7 @@ def find_libcpp_shared() -> Path | None:
         matches = sorted(
             ndk.glob(
                 "toolchains/llvm/prebuilt/*/sysroot/usr/lib/"
-                "aarch64-linux-android/libc++_shared.so"
+                f"{triple}/libc++_shared.so"
             )
         )
         if matches:
@@ -232,18 +241,28 @@ def install_libcpp_shared() -> None:
     APK; the generated Tauri project does not guarantee that, and a
     missing copy is a launch-time UnsatisfiedLinkError (force close
     before any UI). Fail the patch loudly instead of shipping that.
+    The x86_64 copy (emulator smoke test) is best-effort: a missing
+    x86_64 variant only logs, it must not block the arm64 build.
     """
-    source = find_libcpp_shared()
-    if source is None:
-        raise fail(
-            "libc++_shared.so not found under NDK_HOME/ANDROID_NDK_HOME/"
-            "ANDROID_HOME; refusing to build an APK that crashes on launch"
-        )
-    target_dir = APP_MAIN / "jniLibs" / "arm64-v8a"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = target_dir / "libc++_shared.so"
-    shutil.copyfile(source, target)
-    print(f"installed {source} -> {target}")
+    for abi, triple in LIBCPP_ABIS.items():
+        source = find_libcpp_shared(triple)
+        if source is None:
+            if abi == "arm64-v8a":
+                raise fail(
+                    "libc++_shared.so (arm64) not found under "
+                    "NDK_HOME/ANDROID_NDK_HOME/ANDROID_HOME; refusing to "
+                    "build an APK that crashes on launch"
+                )
+            print(
+                f"note: libc++_shared.so for {abi} not found in NDK; "
+                "skipping (emulator build would need it)"
+            )
+            continue
+        target_dir = APP_MAIN / "jniLibs" / abi
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / "libc++_shared.so"
+        shutil.copyfile(source, target)
+        print(f"installed {source} -> {target}")
     patch_gradle_packaging()
 
 
@@ -258,25 +277,26 @@ def patch_gradle_packaging() -> None:
         if not gradle_file.is_file():
             continue
         text = gradle_file.read_text(encoding="utf-8")
-        if "libc++_shared.so" in text:
-            print(f"packaging rule already present in {gradle_file}")
+        missing = [
+            abi
+            for abi in LIBCPP_ABIS
+            if f"lib/{abi}/libc++_shared.so" not in text
+        ]
+        if not missing:
+            print(f"packaging rules already present in {gradle_file}")
             return
-        if name.endswith(".kts"):
-            block = (
-                "    packaging {\n"
-                "        jniLibs {\n"
-                '            pickFirsts += "lib/arm64-v8a/libc++_shared.so"\n'
-                "        }\n"
-                "    }\n"
-            )
-        else:
-            block = (
-                "    packaging {\n"
-                "        jniLibs {\n"
-                "            pickFirsts += 'lib/arm64-v8a/libc++_shared.so'\n"
-                "        }\n"
-                "    }\n"
-            )
+        quote = '"' if name.endswith(".kts") else "'"
+        rules = "".join(
+            f"            pickFirsts += {quote}lib/{abi}/libc++_shared.so{quote}\n"
+            for abi in missing
+        )
+        block = (
+            "    packaging {\n"
+            "        jniLibs {\n"
+            f"{rules}"
+            "        }\n"
+            "    }\n"
+        )
         new_text, count = re.subn(
             r"(?m)^(android\s*\{\n)", r"\1" + block, text, count=1
         )
