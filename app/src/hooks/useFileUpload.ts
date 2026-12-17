@@ -156,6 +156,21 @@ export function useFileUpload(
         };
     }, []);
 
+    // Rio Drive: keep the Android foreground service running while uploads
+    // are active. The desktop-layout UI on Android never did this (only the
+    // unused MobileDashboard did), so Android could throttle the process
+    // mid-transfer. Rust also starts it at upload start as a backstop.
+    const hasActiveUpload = uploadQueue.some(item =>
+        ['pending', 'uploading', 'downloading', 'encrypting', 'verifying'].includes(item.status));
+    useEffect(() => {
+        if (!isAndroidPlatform) return;
+        if (hasActiveUpload) {
+            void invoke('cmd_start_foreground_service').catch(() => undefined);
+        } else {
+            void invoke('cmd_stop_foreground_service').catch(() => undefined);
+        }
+    }, [hasActiveUpload]);
+
     useEffect(() => {
         if (isAndroidPlatform) {
             setUploadQueue(queue => queue.map(item => {

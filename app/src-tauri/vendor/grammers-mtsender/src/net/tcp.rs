@@ -29,13 +29,30 @@ impl NetStream {
 
     pub(crate) async fn connect(addr: &ServerAddr) -> Result<Self, std::io::Error> {
         info!("connecting...");
-        match addr {
-            ServerAddr::Tcp { address } => Ok(NetStream::Tcp(TcpStream::connect(address).await?)),
-            #[cfg(feature = "proxy")]
-            ServerAddr::Proxied { address, proxy } => {
-                Self::connect_proxy_stream(address, proxy).await
+        // Rio Drive: bound the connect. The sender-pool runner awaits this
+        // inline while processing requests, so an unbounded connect to an
+        // unreachable DC (mobile NAT/carrier blackhole) queues every later
+        // request behind it and the whole app appears hung at 0%.
+        const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+        let connect = async {
+            match addr {
+                ServerAddr::Tcp { address } => {
+                    Ok(NetStream::Tcp(TcpStream::connect(address).await?))
+                }
+                #[cfg(feature = "proxy")]
+                ServerAddr::Proxied { address, proxy } => {
+                    Self::connect_proxy_stream(address, proxy).await
+                }
             }
-        }
+        };
+        tokio::time::timeout(CONNECT_TIMEOUT, connect)
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out connecting to Telegram datacenter",
+                )
+            })?
     }
 
     #[cfg(feature = "proxy")]

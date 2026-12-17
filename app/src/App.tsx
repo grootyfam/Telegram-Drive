@@ -238,6 +238,20 @@ function AppContent() {
     return () => clearTimeout(timer);
   }, [authStatus]);
 
+  // Rio Drive: periodic connection health check. cmd_check_connection was
+  // only called at startup, so a connection that died later (mobile NAT
+  // blackhole, half-open socket) left every MTProto request hanging
+  // forever — uploads stuck at 0%, folder listing skeleton, UI still
+  // claiming "connected". The Rust check pings with a timeout and
+  // reconnects when the client is dead.
+  useEffect(() => {
+    if (authStatus !== "authenticated") return;
+    const timer = setInterval(() => {
+      void invoke<boolean>("cmd_check_connection").catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [authStatus]);
+
   // Warm-up screen driven by actual Rust health and Telegram session steps.
   if (authStatus === "loading" || authStatus === "sponsor-check") {
     const visibleProgress: StartupProgress = authStatus === "sponsor-check"

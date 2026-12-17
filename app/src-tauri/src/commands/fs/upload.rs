@@ -363,10 +363,28 @@ pub(super) async fn cmd_upload_file_inner(
         return Ok("Mock upload successful".to_string());
     }
     let client = client_opt.ok_or_else(|| "Client not connected".to_string())?;
+    // Rio Drive (Android): the desktop-layout UI never starts the upload
+    // foreground service (only the unused MobileDashboard did), so Android
+    // could throttle the process mid-transfer. Start it here; the frontend
+    // stops it when the queue goes idle.
+    #[cfg(target_os = "android")]
+    crate::upload_service::start_foreground_service();
     let respect = net_config.should_respect_flood_wait();
     let ready = || state.wait_for_flood_cooldown(&transfer_account, &tid, respect);
     ready().await?;
-    transfer_account.validate_client(&client).await?;
+    log::info!("Upload {tid}: validating connected account");
+    // Bound pre-upload network calls: grammers invokes have no timeout, so a
+    // dead/half-open connection would hang the upload at 0% forever with no
+    // error. Fail visibly instead so the queue can surface/retry it.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        transfer_account.validate_client(&client),
+    )
+    .await
+    .map_err(|_| {
+        "Upload stalled while verifying the Telegram connection. Check the connection and retry."
+            .to_string()
+    })??;
 
     let source_path = std::path::Path::new(&path);
     #[cfg(desktop)]
@@ -433,7 +451,16 @@ pub(super) async fn cmd_upload_file_inner(
     #[cfg(not(desktop))]
     let (_cancellation, mut cancel_rx) = UploadCancellation::register(&tid);
 
-    let peer = resolve_peer(&client, folder_id, &state.peer_cache).await?;
+    log::info!("Upload {tid}: resolving destination folder {folder_id:?}");
+    let peer = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        resolve_peer(&client, folder_id, &state.peer_cache),
+    )
+    .await
+    .map_err(|_| {
+        "Upload stalled while resolving the destination folder. Check the connection and retry."
+            .to_string()
+    })??;
 
     let max_retries = net_config.retry_attempts();
     let base_ms = net_config.retry_base_backoff_ms();
@@ -451,7 +478,13 @@ pub(super) async fn cmd_upload_file_inner(
             return Err("Source file size changed before the upload started".to_string());
         }
         ready().await?;
-        let (uploaded_file, resumed) = match send_upload_stream(
+        log::info!("Upload {tid}: sending {size} bytes to Telegram");
+        // Stall watchdog: grammers part invokes have no timeout, so a dead
+        // connection hangs at 0% forever. If the reader stops being
+        // consumed for 90s the network path is stuck; abort with a visible
+        // error instead (dropping the future cancels the in-flight part,
+        // same as the cancel path).
+        let send = send_upload_stream(
             &client,
             resumable.as_ref(),
             &mut reader,
@@ -466,9 +499,27 @@ pub(super) async fn cmd_upload_file_inner(
                 account: transfer_account.clone(),
                 direction: crate::traffic::Direction::Upload,
             },
-        )
-        .await?
-        {
+        );
+        tokio::pin!(send);
+        let sent = loop {
+            let before = bytes_counter.load(std::sync::atomic::Ordering::Relaxed);
+            match tokio::time::timeout(std::time::Duration::from_secs(90), &mut send).await {
+                Ok(result) => break result?,
+                Err(_) => {
+                    let now = bytes_counter.load(std::sync::atomic::Ordering::Relaxed);
+                    if now == before && now < size {
+                        log::warn!(
+                            "Upload {tid}: stalled at {now}/{size} bytes for 90s, aborting"
+                        );
+                        return Err(
+                            "Upload stalled: no data was sent for 90 seconds. Check the connection and retry."
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        };
+        let (uploaded_file, resumed) = match sent {
             SentParts::Done { file, resumed } => (file, resumed),
             SentParts::Restart if !restarted => {
                 restarted = true;
