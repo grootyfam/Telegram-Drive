@@ -1,13 +1,14 @@
 #[cfg(target_os = "android")]
 fn call_authentication_available() -> Result<bool, String> {
+    // Cached class first: android_context() panics before JNI init.
+    let main_class = crate::jni_cache::get_main_activity_jclass()
+        .ok_or("Android authentication is still initializing")?;
     let context = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
         .map_err(|error| format!("Unable to access Android authentication: {error}"))?;
     let mut env = vm
         .attach_current_thread()
         .map_err(|error| format!("Unable to attach Android authentication: {error}"))?;
-    let main_class = crate::jni_cache::get_main_activity_jclass()
-        .ok_or("Android authentication is still initializing")?;
     env.call_static_method(&main_class, "isDeviceAuthenticationAvailable", "()Z", &[])
         .map_err(|error| format!("Unable to inspect Android authentication: {error}"))?
         .z()
@@ -30,14 +31,14 @@ pub async fn cmd_android_authenticate(reason: String) -> Result<bool, String> {
             return Err("Authentication reason is invalid".into());
         }
         return tokio::task::spawn_blocking(move || {
+            let main_class = crate::jni_cache::get_main_activity_jclass()
+                .ok_or("Android authentication is still initializing")?;
             let context = ndk_context::android_context();
             let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
                 .map_err(|error| format!("Unable to access Android authentication: {error}"))?;
             let mut env = vm
                 .attach_current_thread()
                 .map_err(|error| format!("Unable to attach Android authentication: {error}"))?;
-            let main_class = crate::jni_cache::get_main_activity_jclass()
-                .ok_or("Android authentication is still initializing")?;
             let reason = env
                 .new_string(reason)
                 .map_err(|error| format!("Unable to prepare Android authentication: {error}"))?;
@@ -69,14 +70,14 @@ pub fn cmd_configure_android_privacy(
 ) -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
+        let main_class = crate::jni_cache::get_main_activity_jclass()
+            .ok_or("Android privacy settings are still initializing")?;
         let context = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
             .map_err(|error| format!("Unable to access Android privacy settings: {error}"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("Unable to attach Android privacy settings: {error}"))?;
-        let main_class = crate::jni_cache::get_main_activity_jclass()
-            .ok_or("Android privacy settings are still initializing")?;
         return env
             .call_static_method(
                 &main_class,

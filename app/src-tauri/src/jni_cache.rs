@@ -12,7 +12,23 @@
 //! the underlying `jclass` can never be garbage-collected or invalidated
 //! while the process runs.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+
+/// Set once `ndk_context::initialize_android_context` has run (either the
+/// early `MainActivity.initNdkContext` JNI call before Tauri starts, or the
+/// WebView-thread setup callback). `ndk_context::android_context()` panics
+/// before that, so startup callers must check this flag instead of calling
+/// it and hoping initialization already happened.
+static NDK_CONTEXT_READY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn mark_ndk_context_ready() {
+    NDK_CONTEXT_READY.store(true, Ordering::SeqCst);
+}
+
+pub(crate) fn ndk_context_ready() -> bool {
+    NDK_CONTEXT_READY.load(Ordering::SeqCst)
+}
 
 use jni::objects::{GlobalRef, JClass, JObject};
 

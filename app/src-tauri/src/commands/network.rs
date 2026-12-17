@@ -24,14 +24,15 @@ pub struct AndroidTransferEnvironment {
 pub fn cmd_get_android_transfer_environment() -> Result<AndroidTransferEnvironment, String> {
     #[cfg(target_os = "android")]
     {
+        // Cached class first: android_context() panics before JNI init.
+        let main_class = crate::jni_cache::get_main_activity_jclass()
+            .ok_or("Android transfer conditions are still initializing")?;
         let context = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
             .map_err(|error| format!("Unable to access Android transfer conditions: {error}"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("Unable to attach Android transfer conditions: {error}"))?;
-        let main_class = crate::jni_cache::get_main_activity_jclass()
-            .ok_or("Android transfer conditions are still initializing")?;
         let value = env
             .call_static_method(
                 &main_class,
@@ -77,14 +78,14 @@ pub fn cmd_configure_android_transfer_recovery(
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
+        let main_class = crate::jni_cache::get_main_activity_jclass()
+            .ok_or("Android transfer recovery is still initializing")?;
         let context = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
             .map_err(|error| format!("Unable to access Android recovery settings: {error}"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("Unable to attach Android recovery settings: {error}"))?;
-        let main_class = crate::jni_cache::get_main_activity_jclass()
-            .ok_or("Android transfer recovery is still initializing")?;
         env.call_static_method(
             &main_class,
             "configureTransferRecovery",
@@ -112,14 +113,14 @@ pub fn cmd_configure_android_transfer_recovery(
 pub fn cmd_get_android_network_status() -> Result<bool, String> {
     #[cfg(target_os = "android")]
     {
+        let main_class = crate::jni_cache::get_main_activity_jclass()
+            .ok_or("Android connectivity is still initializing")?;
         let context = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
             .map_err(|error| format!("Unable to access Android connectivity: {error}"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("Unable to attach Android connectivity check: {error}"))?;
-        let main_class = crate::jni_cache::get_main_activity_jclass()
-            .ok_or("Android connectivity is still initializing")?;
         env.call_static_method(&main_class, "isNetworkAvailable", "()Z", &[])
             .map_err(|error| format!("Unable to read Android connectivity: {error}"))?
             .z()

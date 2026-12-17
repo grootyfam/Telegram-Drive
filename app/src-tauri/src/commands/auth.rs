@@ -118,9 +118,10 @@ pub async fn ensure_client_initialized(
     #[cfg(target_os = "android")]
     {
         let mut count = 0;
-        while ndk_context::android_context().vm().is_null()
-            || ndk_context::android_context().context().is_null()
-        {
+        // android_context() panics (aborting the process) when called
+        // before initialization, so waiting must poll the ready flag set
+        // by the JNI init paths, never android_context() itself.
+        while !crate::jni_cache::ndk_context_ready() {
             if count >= 200 {
                 // 10 seconds timeout
                 return Err("Timeout waiting for Android JNI context initialization.".to_string());

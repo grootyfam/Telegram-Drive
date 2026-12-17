@@ -111,6 +111,60 @@ pub mod folder_layout;
 #[rustfmt::skip]
 #[cfg(target_os = "android")]
 mod jni_cache;
+
+/// Early `ndk-context` initialization, called from
+/// `MainActivity.onCreate` before `super.onCreate()` starts Tauri.
+///
+/// The WebView-thread setup callback initializes `ndk-context`
+/// asynchronously, but the frontend (and crates such as `reqwest`) can
+/// reach `ndk_context::android_context()` on a Tokio thread before that
+/// callback runs; `android_context()` panics when uninitialized and the
+/// panic aborts the process (emulator smoke test run #9, SIGABRT in
+/// `ndk-context`). Initializing here, synchronously and before any Rust
+/// command can run, removes that race. The later setup-callback init then
+/// finds it already initialized and continues (it is `catch_unwind`
+/// guarded). The application context is kept in a leaked global reference
+/// so the raw pointer `ndk-context` stores stays valid for the process.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_grootyfam_riodrive_MainActivity_initNdkContext<'local>(
+    mut env: jni::JNIEnv<'local>,
+    _class: jni::objects::JClass<'local>,
+    context: jni::objects::JObject<'local>,
+) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let vm = match env.get_java_vm() {
+            Ok(vm) => vm,
+            Err(_) => {
+                let _ = env.exception_clear();
+                return;
+            }
+        };
+        let global_context = match env.new_global_ref(&context) {
+            Ok(global) => global,
+            Err(_) => {
+                let _ = env.exception_clear();
+                return;
+            }
+        };
+        let vm_pointer = vm.get_java_vm_pointer().cast();
+        let context_pointer = global_context.as_obj().as_raw().cast();
+        // Leaked on purpose: ndk-context keeps this raw pointer for the
+        // whole process, so the global reference must never be deleted.
+        std::mem::forget(global_context);
+        let init_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            ndk_context::initialize_android_context(vm_pointer, context_pointer)
+        }));
+        // Ok: we initialized it. Err: it was already initialized. Either
+        // way android_context() is safe to call from now on.
+        let _ = init_result;
+        crate::jni_cache::mark_ndk_context_ready();
+    }));
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+}
+
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;
@@ -502,6 +556,11 @@ async fn cmd_open_file_externally(
 ) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
+        // android_context() panics before JNI init; the cached class is
+        // set in that same init, after ndk-context, so it is the guard.
+        if crate::jni_cache::get_main_activity_jclass().is_none() {
+            return Err("Android is still initializing".to_string());
+        }
         let ctx = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
             .map_err(|e| format!("Failed to resolve JVM: {}", e))?;
@@ -620,6 +679,9 @@ fn cmd_open_android_stream_player(
         if !preferences.is_object() || preferences_json.len() > 2_048 {
             return Err("Android media preferences are invalid".to_string());
         }
+        if crate::jni_cache::get_main_activity_jclass().is_none() {
+            return Err("Android is still initializing".to_string());
+        }
         let ctx = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
             .map_err(|e| format!("Failed to resolve JVM: {e}"))?;
@@ -675,6 +737,9 @@ struct AndroidPlaybackHistoryEntry {
 fn cmd_get_android_playback_history() -> Result<Vec<AndroidPlaybackHistoryEntry>, String> {
     #[cfg(target_os = "android")]
     {
+        if crate::jni_cache::get_main_activity_jclass().is_none() {
+            return Ok(Vec::new());
+        }
         let ctx = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
             .map_err(|error| format!("Failed to resolve JVM: {error}"))?;
@@ -838,6 +903,9 @@ fn cmd_list_cached_files() -> Result<Vec<CachedFileEntry>, String> {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn cmd_remove_cached_path(uri: String) -> Result<(), String> {
+    if crate::jni_cache::get_main_activity_jclass().is_none() {
+        return Err("Android is still initializing".to_string());
+    }
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|e| format!("Failed to resolve JVM: {}", e))?;
@@ -876,14 +944,16 @@ fn cmd_get_system_diagnostics(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "android")]
     {
         let _ = app;
+        // Check the cached class first: android_context() panics before
+        // JNI init has run.
+        let main_class = jni_cache::get_main_activity_jclass()
+            .ok_or("Android diagnostics are still initializing")?;
         let context = ndk_context::android_context();
         let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }
             .map_err(|error| format!("Unable to access Android diagnostics: {error}"))?;
         let mut env = vm
             .attach_current_thread()
             .map_err(|error| format!("Unable to attach Android diagnostics: {error}"))?;
-        let main_class = jni_cache::get_main_activity_jclass()
-            .ok_or("Android diagnostics are still initializing")?;
         let value = env
             .call_static_method(
                 &main_class,
@@ -1155,6 +1225,7 @@ pub fn run() {
                                                         )
                                                     }),
                                                 );
+                                                crate::jni_cache::mark_ndk_context_ready();
                                                 match init_result {
                                                     Ok(()) => log::info!(
                                                         "JNI: ndk-context initialized."
