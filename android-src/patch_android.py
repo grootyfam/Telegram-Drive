@@ -12,7 +12,11 @@ Idempotent: safe to run repeatedly. It
   2. copies res/xml/file_paths.xml for the FileProvider,
   3. patches AndroidManifest.xml: permissions, share intent filters,
      the UploadForegroundService (dataSync) and the FileProvider,
-  4. puts Google's Maven Central mirror first in every generated Gradle
+  4. installs the Rio Drive launcher icon (chosen by Rio 2026-12-17):
+     decodes android-src/icon.png.b64 / icon_foreground.png.b64 (base64
+     text because the GitHub connector snapshot push cannot carry PNG
+     binaries) over every generated mipmap-*/ic_launcher*.png,
+  5. puts Google's Maven Central mirror first in every generated Gradle
      repositories block (Maven Central rate-limits GitHub-hosted runner
      IPs with HTTP 429; the mirror serves the same artifacts and Gradle
      still falls back to mavenCentral()/gradlePluginPortal() on a 404).
@@ -24,6 +28,7 @@ Only the generated project under app/src-tauri/gen/android stays ignored.
 
 from __future__ import annotations
 
+import base64
 import re
 import shutil
 import sys
@@ -163,6 +168,33 @@ def patch_manifest() -> None:
         print(f"manifest already patched: {manifest_path}")
 
 
+def install_icons() -> None:
+    """Overwrite generated launcher icons with the Rio Drive icon.
+
+    The same 512px PNG goes into every mipmap density (Android scales
+    it); the adaptive-icon foreground uses a padded 432px variant so
+    the cloud/cat/folder stay inside the adaptive safe zone.
+    """
+    main_png = base64.b64decode(
+        (ANDROID_SRC / "icon.png.b64").read_text(encoding="ascii")
+    )
+    foreground_png = base64.b64decode(
+        (ANDROID_SRC / "icon_foreground.png.b64").read_text(encoding="ascii")
+    )
+    res_dir = APP_MAIN / "res"
+    targets = sorted(res_dir.glob("mipmap-*/ic_launcher*.png"))
+    if not targets:
+        # No generated icons found; create the highest density so the
+        # manifest @mipmap/ic_launcher reference still resolves.
+        fallback = res_dir / "mipmap-xxxhdpi"
+        fallback.mkdir(parents=True, exist_ok=True)
+        targets = [fallback / "ic_launcher.png", fallback / "ic_launcher_round.png"]
+    for target in targets:
+        data = foreground_png if "foreground" in target.name else main_png
+        target.write_bytes(data)
+        print(f"installed icon -> {target}")
+
+
 MAVEN_CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
 
 
@@ -227,6 +259,7 @@ def main() -> int:
         )
     copy_kotlin_sources()
     copy_resources()
+    install_icons()
     patch_manifest()
     patch_gradle_repositories()
     print("Rio Drive Android layer installed.")

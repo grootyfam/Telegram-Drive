@@ -54,6 +54,14 @@ berjalan di HP Rio bisa diaudit dan di-build sendiri.
 6. **`.gitignore`** — `android-src/` dan `jni_cache.rs` tidak lagi
    diabaikan; project generated `gen/android` dan material signing
    tetap diabaikan.
+7. **Ikon Rio Drive** (dipilih Rio 17 Desember 2026) — Blue kucing
+   hitam berekspresi dingin mengintip dari folder biru gelap berlogo
+   pesawat kertas, di dalam bentuk awan logo biru ber-outline putih
+   di latar navy. Disimpan sebagai base64 teks
+   (`android-src/icon.png.b64`, `icon_foreground.png.b64` untuk
+   adaptive icon) karena push snapshot connector GitHub tidak bisa
+   membawa binary PNG; `patch_android.py` men-decode dan menimpa
+   `mipmap-*/ic_launcher*.png` hasil `tauri android init`.
 
 ## Cara build
 
@@ -88,10 +96,8 @@ signing berbeda) — keduanya bisa terpasang berdampingan.
   (belum ada player native/PiP/media session), penegakan biometric-lock
   timeout dan kebijakan `configureTransferRecovery` belum diterapkan di
   lapisan Kotlin (enforcement transfer ada di Rust).
-- Ikon aplikasi masih ikon upstream; rebrand visual menyusul.
-- Belum ada build yang terverifikasi: fase 1 disiapkan lokal, APK pertama
-  lahir dari run CI pertama dan hampir pasti butuh iterasi perbaikan
-  compile (signature JNI, API TauriActivity, manifest hasil generate).
+- Ikon desktop (`app/src-tauri/icons/`) masih ikon upstream; ikon
+  launcher Android sudah ikon Rio Drive sejak 17 Desember 2026.
 
 ## Lisensi / GPL
 
