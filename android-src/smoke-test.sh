@@ -99,10 +99,33 @@ if [ -z "$pid" ]; then
 fi
 
 # Also make sure the activity is actually in the foreground, not a
-# zombie process behind a crash dialog.
-focus="$("${ADB[@]}" shell dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2)"
+# zombie process behind a crash dialog. Android 15's
+# `dumpsys window windows` no longer prints mCurrentFocus/mFocusedApp
+# (run #8: process alive, frontend polling, but Focus was empty), so
+# ask several dumpsys services and accept any of them naming the
+# package as resumed/focused/top. Poll for a while first: a slow
+# emulator can still be showing the splash screen at this point.
+focus_info() {
+    {
+        "${ADB[@]}" shell dumpsys window windows 2>/dev/null \
+            | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2
+        "${ADB[@]}" shell dumpsys activity activities 2>/dev/null \
+            | grep -E 'topResumedActivity|ResumedActivity' | head -n 4
+        "${ADB[@]}" shell dumpsys activity top 2>/dev/null \
+            | grep -E '^  ACTIVITY ' | head -n 2
+    } | tr -d '\r'
+}
+focus=""
+for _ in $(seq 1 15); do
+    focus="$(focus_info)"
+    case "$focus" in
+        *"$PACKAGE"*) break ;;
+    esac
+    sleep 2
+done
 echo "Process alive: pid=$pid"
-echo "Focus: $focus"
+echo "Focus:"
+echo "$focus"
 case "$focus" in
     *"$PACKAGE"*) ;;
     *)
