@@ -372,6 +372,9 @@ pub fn ensure_free_space(directory: &Path, incoming: u64) -> Result<()> {
 
 #[cfg(target_os = "android")]
 pub fn available_bytes(directory: &Path) -> Result<u64> {
+    if !crate::jni_cache::ndk_context_ready() {
+        return Err("Android storage is still initializing".into());
+    }
     let context = ndk_context::android_context();
     let vm = unsafe { ::jni::JavaVM::from_raw(context.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;

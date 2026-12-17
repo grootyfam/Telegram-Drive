@@ -112,59 +112,6 @@ pub mod folder_layout;
 #[cfg(target_os = "android")]
 mod jni_cache;
 
-/// Early `ndk-context` initialization, called from
-/// `MainActivity.onCreate` before `super.onCreate()` starts Tauri.
-///
-/// The WebView-thread setup callback initializes `ndk-context`
-/// asynchronously, but the frontend (and crates such as `reqwest`) can
-/// reach `ndk_context::android_context()` on a Tokio thread before that
-/// callback runs; `android_context()` panics when uninitialized and the
-/// panic aborts the process (emulator smoke test run #9, SIGABRT in
-/// `ndk-context`). Initializing here, synchronously and before any Rust
-/// command can run, removes that race. The later setup-callback init then
-/// finds it already initialized and continues (it is `catch_unwind`
-/// guarded). The application context is kept in a leaked global reference
-/// so the raw pointer `ndk-context` stores stays valid for the process.
-#[cfg(target_os = "android")]
-#[no_mangle]
-pub extern "system" fn Java_com_grootyfam_riodrive_MainActivity_initNdkContext<'local>(
-    mut env: jni::JNIEnv<'local>,
-    _class: jni::objects::JClass<'local>,
-    context: jni::objects::JObject<'local>,
-) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let vm = match env.get_java_vm() {
-            Ok(vm) => vm,
-            Err(_) => {
-                let _ = env.exception_clear();
-                return;
-            }
-        };
-        let global_context = match env.new_global_ref(&context) {
-            Ok(global) => global,
-            Err(_) => {
-                let _ = env.exception_clear();
-                return;
-            }
-        };
-        let vm_pointer = vm.get_java_vm_pointer().cast();
-        let context_pointer = global_context.as_obj().as_raw().cast();
-        // Leaked on purpose: ndk-context keeps this raw pointer for the
-        // whole process, so the global reference must never be deleted.
-        std::mem::forget(global_context);
-        let init_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            ndk_context::initialize_android_context(vm_pointer, context_pointer)
-        }));
-        // Ok: we initialized it. Err: it was already initialized. Either
-        // way android_context() is safe to call from now on.
-        let _ = init_result;
-        crate::jni_cache::mark_ndk_context_ready();
-    }));
-    if result.is_err() {
-        let _ = env.exception_clear();
-    }
-}
-
 mod local_cors;
 pub(crate) mod local_search;
 pub mod mp4_utils;
@@ -1190,9 +1137,14 @@ pub fn run() {
                 // SAFETY NET: Wrap all Android JNI initialization in catch_unwind to prevent
                 // any Rust panic from crossing the JNI/FFI boundary and SIGABRTing the process.
                 let jni_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // In Tauri v2, Tauri does not use or initialize the legacy `ndk-context` crate.
-                    // However, external crates like `reqwest` still require `ndk-context` to access
-                    // JNI handles (e.g. system proxy settings) on Android background threads.
+                    // tao's Rust.onCreate already initializes `ndk-context`
+                    // (inside its APPLICATION_CONTEXT get_or_init) before
+                    // main runs, and initialize_android_context panics on a
+                    // second call, so we must never seed it ourselves
+                    // before super.onCreate (run #10 SIGABRT). The init
+                    // below is only a catch_unwind-guarded fallback; its
+                    // real job is flipping the ready flag that guards
+                    // every android_context() caller.
                     //
                     // CRITICAL: `with_webview` dispatches its callback asynchronously onto the
                     // WebView thread. We perform ALL JNI work (ndk-context init, ClassLoader

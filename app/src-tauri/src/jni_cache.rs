@@ -15,9 +15,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-/// Set once `ndk_context::initialize_android_context` has run (either the
-/// early `MainActivity.initNdkContext` JNI call before Tauri starts, or the
-/// WebView-thread setup callback). `ndk_context::android_context()` panics
+/// Set by the WebView-thread setup callback once it has confirmed
+/// `ndk-context` initialization (tao's Rust.onCreate does the actual
+/// init; seeding it ourselves first aborts in Rust.onCreate, run #10).
+/// `ndk_context::android_context()` panics
 /// before that, so startup callers must check this flag instead of calling
 /// it and hoping initialization already happened.
 static NDK_CONTEXT_READY: AtomicBool = AtomicBool::new(false);

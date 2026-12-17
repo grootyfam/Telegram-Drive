@@ -1,6 +1,9 @@
 #[cfg(target_os = "android")]
 pub fn start_foreground_service() {
     log::info!("JNI: start_foreground_service called");
+    if !crate::jni_cache::ndk_context_ready() {
+        return;
+    }
     let ctx_obj = ndk_context::android_context();
     if let Ok(vm) = unsafe { jni::JavaVM::from_raw(ctx_obj.vm().cast()) } {
         if let Ok(mut env) = vm.attach_current_thread() {
@@ -69,6 +72,9 @@ pub fn start_foreground_service() {
 #[cfg(target_os = "android")]
 pub fn stop_foreground_service() {
     log::info!("JNI: stop_foreground_service called");
+    if !crate::jni_cache::ndk_context_ready() {
+        return;
+    }
     let ctx_obj = ndk_context::android_context();
     if let Ok(vm) = unsafe { jni::JavaVM::from_raw(ctx_obj.vm().cast()) } {
         if let Ok(mut env) = vm.attach_current_thread() {
@@ -136,6 +142,9 @@ pub fn stop_foreground_service() {
 
 #[cfg(target_os = "android")]
 pub fn update_foreground_service(active: i32, progress: i32, speed: i64, paused: bool) {
+    if !crate::jni_cache::ndk_context_ready() {
+        return;
+    }
     let ctx_obj = ndk_context::android_context();
     let Ok(vm) = (unsafe { jni::JavaVM::from_raw(ctx_obj.vm().cast()) }) else {
         return;

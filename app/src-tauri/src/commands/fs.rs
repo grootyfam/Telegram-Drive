@@ -86,6 +86,9 @@ pub fn clean_android_path(raw_path: &str) -> String {
 #[cfg(target_os = "android")]
 pub fn copy_to_android_cache(raw_path: &str) -> Result<String, String> {
     log::info!("JNI copy_to_android_cache started for path: {}", raw_path);
+    if !crate::jni_cache::ndk_context_ready() {
+        return Err("Android is still initializing".to_string());
+    }
     let ctx_obj = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx_obj.vm().cast()) }
         .map_err(|e| format!("Failed to get JavaVM: {}", e))?;
@@ -669,6 +672,9 @@ pub(super) fn publish_verified_android_download(
     file_name: &str,
     mime_type: &str,
 ) -> Result<(), String> {
+    if !crate::jni_cache::ndk_context_ready() {
+        return Err("Android is still initializing".to_string());
+    }
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }
         .map_err(|error| format!("Failed to access Android VM: {}", error))?;
@@ -897,6 +903,7 @@ pub(super) async fn publish_cached_download(
 
         let jni_success = {
             let mut success = false;
+            if crate::jni_cache::ndk_context_ready() {
             let ctx = ndk_context::android_context();
             if let Ok(vm) = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } {
                 if let Ok(mut env) = vm.attach_current_thread() {
@@ -939,6 +946,7 @@ pub(super) async fn publish_cached_download(
                         log::error!("JNI: MainActivity class reference was NOT cached globally!");
                     }
                 }
+            }
             }
             success
         };

@@ -167,6 +167,9 @@ fn android_downloads() -> Result<(u64, usize, bool), String> {
         file_count: usize,
         measured: bool,
     }
+    if !crate::jni_cache::ndk_context_ready() {
+        return Err("Android storage is still initializing".to_string());
+    }
     let context = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(context.vm().cast()) }.map_err(|e| e.to_string())?;
     let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;

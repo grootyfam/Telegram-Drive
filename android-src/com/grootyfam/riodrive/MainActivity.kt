@@ -61,19 +61,12 @@ class MainActivity : TauriActivity() {
         appContext = applicationContext
         activityRef = WeakReference(this)
         installCrashHandler()
-        // Initialize Rust's ndk-context synchronously BEFORE Tauri starts.
-        // Tauri's own setup initializes it asynchronously on the WebView
-        // thread, but frontend commands / reqwest can reach
-        // ndk_context::android_context() on a Tokio thread first, and that
-        // call panics (SIGABRT) when uninitialized. Loading the library
-        // here is idempotent; Tauri loads the same .so in super.onCreate.
-        // Any failure falls back to the asynchronous setup-callback init.
-        try {
-            System.loadLibrary("app_lib")
-            initNdkContext(applicationContext)
-        } catch (_: Throwable) {
-            // Fall back to the WebView-thread initialization in Rust setup.
-        }
+        // Do NOT seed Rust's ndk-context here. tao's Rust.onCreate (called
+        // from super.onCreate) initializes it inside its own get_or_init,
+        // and initialize_android_context panics on a second call; seeding
+        // first therefore aborts the process in Rust.onCreate (emulator
+        // smoke test run #10). Rust callers guard on a ready flag instead
+        // until the setup callback confirms initialization.
         super.onCreate(savedInstanceState)
         showPreviousCrashIfAny()
         applyPrivacyScreen()
@@ -215,14 +208,6 @@ class MainActivity : TauriActivity() {
 
         @Volatile
         private var authLatch: CountDownLatch? = null
-
-        /**
-         * Native (Rust `app_lib`): initialize `ndk-context` with the
-         * application context. Called from [onCreate] before Tauri starts;
-         * see the comment there for why this must happen first.
-         */
-        @JvmStatic
-        external fun initNdkContext(context: Context)
 
         /** Called by UploadForegroundService notification actions. */
         @JvmStatic
