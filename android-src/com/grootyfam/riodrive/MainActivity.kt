@@ -57,17 +57,36 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class MainActivity : TauriActivity() {
 
+    /**
+     * Implemented in Rust (jni_cache.rs): initializes ndk-context with a
+     * global reference to the application context and caches this class
+     * for background-thread JNI calls. Called once after super.onCreate.
+     */
+    private external fun initNdkContext(context: Context)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         appContext = applicationContext
         activityRef = WeakReference(this)
         installCrashHandler()
-        // Do NOT seed Rust's ndk-context here. tao's Rust.onCreate (called
-        // from super.onCreate) initializes it inside its own get_or_init,
-        // and initialize_android_context panics on a second call; seeding
-        // first therefore aborts the process in Rust.onCreate (emulator
-        // smoke test run #10). Rust callers guard on a ready flag instead
-        // until the setup callback confirms initialization.
+        // Do NOT seed Rust's ndk-context before super.onCreate: tao's
+        // Rust.onCreate (called from super.onCreate) initializes it inside
+        // its own get_or_init, and initialize_android_context panics on a
+        // second call, so seeding first aborts the process in
+        // Rust.onCreate (emulator smoke test run #10). Seed AFTER super
+        // instead: by then tao has either initialized it (our Rust side
+        // catches the double-init assert and keeps a global-ref context)
+        // or not at all (our seeding is then the initialization that
+        // hickory-resolver and the guarded android_context() callers
+        // need; without it a background DNS thread panics with
+        // "android context was not initialized", run #11). The native
+        // library is already loaded by TauriActivity at this point.
         super.onCreate(savedInstanceState)
+        try {
+            initNdkContext(applicationContext)
+        } catch (_: Throwable) {
+            // The WebView-thread setup callback in Rust is the fallback
+            // initializer; a missing native symbol must not block startup.
+        }
         showPreviousCrashIfAny()
         applyPrivacyScreen()
         requestNotificationPermissionIfNeeded()

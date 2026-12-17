@@ -1137,19 +1137,19 @@ pub fn run() {
                 // SAFETY NET: Wrap all Android JNI initialization in catch_unwind to prevent
                 // any Rust panic from crossing the JNI/FFI boundary and SIGABRTing the process.
                 let jni_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // tao's Rust.onCreate already initializes `ndk-context`
-                    // (inside its APPLICATION_CONTEXT get_or_init) before
-                    // main runs, and initialize_android_context panics on a
-                    // second call, so we must never seed it ourselves
-                    // before super.onCreate (run #10 SIGABRT). The init
-                    // below is only a catch_unwind-guarded fallback; its
-                    // real job is flipping the ready flag that guards
-                    // every android_context() caller.
+                    // ndk-context is seeded from MainActivity.onCreate
+                    // AFTER super.onCreate (initNdkContext in jni_cache.rs):
+                    // seeding before super aborts in tao's Rust.onCreate
+                    // (run #10), and not seeding at all left background
+                    // DNS threads panicking on android_context() (run
+                    // #11). The callback below is only a fallback for when
+                    // that seeding did not run, plus ClassLoader/MainActivity
+                    // caching.
                     //
                     // CRITICAL: `with_webview` dispatches its callback asynchronously onto the
-                    // WebView thread. We perform ALL JNI work (ndk-context init, ClassLoader
-                    // caching, MainActivity caching) inside this single callback so there is no
-                    // race between the init and subsequent usage.
+                    // WebView thread, so it must never be the only
+                    // initializer: frontend/background threads can call
+                    // android_context() before it runs.
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.with_webview(|webview| {
                             // This callback runs asynchronously on the WebView
@@ -1160,39 +1160,61 @@ pub fn run() {
                             let callback_result = std::panic::catch_unwind(
                                 std::panic::AssertUnwindSafe(|| {
                                     webview.jni_handle().exec(|env, context, _webview| {
-                                        // 1. Initialize ndk-context. If the
-                                        // runtime (wry/TauriActivity) already
-                                        // initialized it, initialize_android_context
-                                        // panics; that must not kill startup.
-                                        match env.get_java_vm() {
-                                            Ok(vm) => {
-                                                let vm_pointer =
-                                                    vm.get_java_vm_pointer().cast();
-                                                let context_pointer = context.as_raw().cast();
-                                                let init_result = std::panic::catch_unwind(
-                                                    std::panic::AssertUnwindSafe(|| unsafe {
-                                                        ndk_context::initialize_android_context(
-                                                            vm_pointer,
-                                                            context_pointer,
-                                                        )
-                                                    }),
-                                                );
-                                                crate::jni_cache::mark_ndk_context_ready();
-                                                match init_result {
-                                                    Ok(()) => log::info!(
-                                                        "JNI: ndk-context initialized."
-                                                    ),
-                                                    Err(_) => log::warn!(
-                                                        "JNI: ndk-context was already initialized; continuing."
-                                                    ),
+                                        // 1. Fallback ndk-context init, only
+                                        // when MainActivity seeding did not
+                                        // already confirm it. Re-initializing
+                                        // would replace the stored context
+                                        // pointer (and assert), so skip it
+                                        // when ready. The stored pointer
+                                        // must be a global reference, never
+                                        // the local ref handed to this
+                                        // callback.
+                                        if crate::jni_cache::ndk_context_ready() {
+                                            log::info!(
+                                                "JNI: ndk-context already seeded by MainActivity."
+                                            );
+                                        } else {
+                                            match env.get_java_vm() {
+                                                Ok(vm) => {
+                                                    let vm_pointer =
+                                                        vm.get_java_vm_pointer().cast();
+                                                    let context_pointer = match env
+                                                        .new_global_ref(&context)
+                                                    {
+                                                        Ok(global) => crate::jni_cache::store_context_global(global),
+                                                        Err(error) => {
+                                                            log::error!(
+                                                                "JNI: context global ref failed: {error}"
+                                                            );
+                                                            let _ = env.exception_clear();
+                                                            return;
+                                                        }
+                                                    };
+                                                    let init_result = std::panic::catch_unwind(
+                                                        std::panic::AssertUnwindSafe(|| unsafe {
+                                                            ndk_context::initialize_android_context(
+                                                                vm_pointer,
+                                                                context_pointer,
+                                                            )
+                                                        }),
+                                                    );
+                                                    crate::jni_cache::mark_ndk_context_ready();
+                                                    match init_result {
+                                                        Ok(()) => log::info!(
+                                                            "JNI: ndk-context initialized (fallback)."
+                                                        ),
+                                                        Err(_) => log::warn!(
+                                                            "JNI: ndk-context was already initialized; continuing."
+                                                        ),
+                                                    }
                                                 }
-                                            }
-                                            Err(error) => {
-                                                log::error!(
-                                                    "JNI: Failed to get JavaVM from JNIEnv: {error}"
-                                                );
-                                                let _ = env.exception_clear();
-                                                return;
+                                                Err(error) => {
+                                                    log::error!(
+                                                        "JNI: Failed to get JavaVM from JNIEnv: {error}"
+                                                    );
+                                                    let _ = env.exception_clear();
+                                                    return;
+                                                }
                                             }
                                         }
 

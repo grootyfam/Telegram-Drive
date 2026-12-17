@@ -69,10 +69,15 @@ pub fn install_panic_recorder() {
         } else {
             "non-string panic payload".to_string()
         };
-        record_for_next_launch(
-            "Rio Drive crash (Rust panic)",
-            &format!("Location: {location}\nPanic: {payload}"),
-        );
+        // Caught ndk-context double-init asserts (MainActivity seeding
+        // after tao already initialized it) are expected control flow,
+        // not a crash: do not leave a crash file for the next launch.
+        if !location.contains("ndk-context") {
+            record_for_next_launch(
+                "Rio Drive crash (Rust panic)",
+                &format!("Location: {location}\nPanic: {payload}"),
+            );
+        }
         previous(info);
     }));
 }

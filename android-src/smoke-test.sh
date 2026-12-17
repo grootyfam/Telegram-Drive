@@ -86,6 +86,12 @@ echo "== Installing $APK_PATH =="
 echo "== Clearing logcat and launching $PACKAGE/$ACTIVITY =="
 "${ADB[@]}" logcat -c || true
 "${ADB[@]}" shell am force-stop "$PACKAGE" || true
+# MainActivity requests POST_NOTIFICATIONS on cold start; on a fresh
+# install the system permission dialog steals the foreground and the
+# activity never reports as resumed (run #11: process alive, frontend
+# running, but "activity not in foreground"). Pre-grant it so the smoke
+# test measures the app, not the permission dialog.
+"${ADB[@]}" shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS || true
 "${ADB[@]}" shell am start -n "$PACKAGE/$ACTIVITY" || fail "am start failed"
 
 echo "== Waiting ${WAIT_SECONDS}s =="
